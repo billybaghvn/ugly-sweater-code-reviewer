@@ -24,6 +24,12 @@ export interface PlacedSticker {
   smellTag: StickerCategory;
 }
 
+export interface RepoMeta {
+  repo: string;
+  files: string[];
+  via: string;
+}
+
 export interface RoastResult {
   verdict: string;
   stickers: PlacedSticker[];
@@ -32,6 +38,7 @@ export interface RoastResult {
   tags: StickerCategory[];
   uglinessScore: number;
   uglinessLabel: string;
+  repoMeta?: RepoMeta;
 }
 
 interface DetectedSmell {
@@ -605,14 +612,180 @@ export function attachSecretSticker(existingStickers: PlacedSticker[]): PlacedSt
   return [...existingStickers, createSecretPlacedSticker(existingStickers)];
 }
 
+export function isGitHubUrl(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      (host === 'github.com' || host === 'www.github.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getUglinessLabel(score: number): string {
+  if (score <= 15) return 'NICE LIST';
+  if (score >= 85) return 'HIDEOUS';
+  if (score >= 70) return 'CURSED';
+  if (score >= 50) return 'TACKY';
+  return 'QUESTIONABLE';
+}
+
+const VALID_STICKER_TAGS = new Set<StickerCategory>([
+  'nesting',
+  'spaghetti',
+  'bug',
+  'any',
+  'catch',
+  'todo',
+  'legacy',
+  'leak',
+  'config',
+  'magic',
+  'console',
+  'vibe',
+  'chaos',
+  'general',
+]);
+
+function mapApiSmells(rawSmells: unknown): DetectedSmell[] {
+  if (!Array.isArray(rawSmells)) return [];
+  return rawSmells
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const candidateTag = String(item.tag ?? 'general') as StickerCategory;
+      return {
+        tag: VALID_STICKER_TAGS.has(candidateTag) ? candidateTag : 'general',
+        reason: typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : 'Suspicious code smell detected.',
+        weight: typeof item.weight === 'number' && Number.isFinite(item.weight) ? item.weight : 10,
+      };
+    });
+}
+
+function buildResultFromApiPayload(
+  payload: Record<string, unknown>,
+  usedSnippet: string
+): RoastResult {
+  const rawScore = Number(payload.uglinessScore);
+  const uglinessScore = Number.isFinite(rawScore)
+    ? Math.max(0, Math.min(99, Math.round(rawScore)))
+    : 50;
+  const uglinessLabel = getUglinessLabel(uglinessScore);
+  const verdict =
+    typeof payload.verdict === 'string' && payload.verdict.trim()
+      ? payload.verdict.trim()
+      : 'Santa took one look at this repo and reached for the thickest yarn.';
+
+  const apiSmells = mapApiSmells(payload.smells);
+  const repoMetaRaw = payload.repoMeta;
+  const repoMeta: RepoMeta | undefined =
+    repoMetaRaw &&
+    typeof repoMetaRaw === 'object' &&
+    typeof (repoMetaRaw as Record<string, unknown>).repo === 'string' &&
+    typeof (repoMetaRaw as Record<string, unknown>).via === 'string'
+      ? {
+          repo: (repoMetaRaw as Record<string, unknown>).repo as string,
+          files: Array.isArray((repoMetaRaw as Record<string, unknown>).files)
+            ? ((repoMetaRaw as Record<string, unknown>).files as unknown[]).map(String)
+            : [],
+          via: (repoMetaRaw as Record<string, unknown>).via as string,
+        }
+      : undefined;
+
+  if (apiSmells.length === 0) {
+    const cleanSticker = STICKERS.find((s) => s.id === 'sticker-star') ?? STICKERS[0];
+    return {
+      verdict,
+      stickers: [
+        {
+          id: `${cleanSticker.id}-${Date.now()}-clean`,
+          sticker: cleanSticker,
+          zoneId: 'center-chest',
+          x: 50,
+          y: 46,
+          jitterX: 0,
+          jitterY: 0,
+          rotation: -3,
+          scale: 1.0,
+          delayMs: 0,
+          reason: 'Clean, typed, and commented! Gold star for the Nice List.',
+          smellTag: 'general',
+        },
+      ],
+      usedSnippet,
+      isDemo: false,
+      tags: ['general'],
+      uglinessScore,
+      uglinessLabel,
+      repoMeta,
+    };
+  }
+
+  const detected = padFallbackSmells(apiSmells);
+  const maxUnique = Math.min(TORSO_ZONES.length, STICKERS.length);
+  const stickerCount = Math.min(
+    maxUnique,
+    Math.max(Math.min(4, maxUnique), Math.min(5, detected.length))
+  );
+  const selectedSmells = detected.slice(0, stickerCount);
+  const stickers = placeStickersForSmells(selectedSmells);
+  const tags = Array.from(new Set(selectedSmells.map((s) => s.tag)));
+
+  return {
+    verdict,
+    stickers,
+    usedSnippet,
+    isDemo: false,
+    tags,
+    uglinessScore,
+    uglinessLabel,
+    repoMeta,
+  };
+}
+
 /**
  * Single-function analyzer interface.
  * -----------------------------------
- * Dec 26 hook: swap the body of `analyzeCode` to call your Fly.io Sprites +
- * GitHub connector endpoint and return the same `RoastResult` shape.
+ * When given a `https://github.com/...` URL, calls `POST /api/roast` (which
+ * routes through the Fly.io Sprites GitHub Connector when configured).
+ * Falls back cleanly to the local client analyzer if `/api/roast` is unreachable.
  */
 export async function analyzeCode(input: string): Promise<RoastResult> {
   const trimmed = input.trim();
+  if (isGitHubUrl(trimmed)) {
+    let response: Response | null = null;
+    try {
+      response = await fetch('/api/roast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ githubUrl: trimmed }),
+      });
+    } catch {
+      // Backend unreachable (e.g., static preview without server) — fall back locally below.
+      response = null;
+    }
+
+    if (response) {
+      if (response.ok) {
+        const payload = (await response.json()) as Record<string, unknown>;
+        return buildResultFromApiPayload(payload, trimmed);
+      }
+
+      let errorMessage = 'Could not fetch code from that GitHub URL.';
+      try {
+        const errBody = (await response.json()) as { error?: string };
+        if (errBody?.error) errorMessage = errBody.error;
+      } catch {
+        // Keep default message
+      }
+      throw new Error(errorMessage);
+    }
+  }
+
   const isDemo = trimmed.length === 0;
   const usedSnippet = isDemo ? pickRandom(DEMO_SNIPPETS) : trimmed;
 

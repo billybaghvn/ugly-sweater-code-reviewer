@@ -46,6 +46,7 @@ export default function App() {
   const [input, setInput] = useState('');
   const [result, setResult] = useState(null);
   const [isDecorating, setIsDecorating] = useState(false);
+  const [roastError, setRoastError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [baseFailed, setBaseFailed] = useState(false);
@@ -160,6 +161,7 @@ export default function App() {
 
     unlockAudio();
     setIsDecorating(true);
+    setRoastError('');
     setSaveError('');
     setActiveStickerId(null);
     setBoingCounts({});
@@ -198,6 +200,10 @@ export default function App() {
           playNiceListSparkle(160);
         }
       }
+    } catch (err) {
+      setRoastError(
+        err instanceof Error ? err.message : 'Something went wrong while roasting that snippet.'
+      );
     } finally {
       setIsDecorating(false);
     }
@@ -454,7 +460,7 @@ export default function App() {
                 spellCheck={false}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Paste code (JS, TS, Python, anything messy) or leave blank for a surprise roast…"
+                placeholder="Paste code or a https://github.com/owner/repo URL — or leave blank for a surprise roast…"
                 className="code-scrollbar min-h-[220px] w-full resize-none bg-transparent px-4 py-3 font-mono text-xs leading-relaxed text-[#F5EFE6] placeholder:font-sans placeholder:text-xs placeholder:text-[#F5EFE6]/32 focus:outline-none md:h-[min(46vh,320px)] md:text-[12.5px]"
               />
             </div>
@@ -466,6 +472,11 @@ export default function App() {
             >
               {isDecorating ? 'Decorating…' : 'Decorate My Sweater'}
             </button>
+            {roastError && (
+              <p role="alert" className="text-center text-xs leading-snug text-[#E07A5F]">
+                {roastError}
+              </p>
+            )}
           </form>
         </section>
 
@@ -669,12 +680,19 @@ export default function App() {
           {/* Santa's Roast Caption right beneath the sweater */}
           <div className="mt-4 flex min-h-[2.75rem] w-full max-w-md flex-col items-center justify-center text-center">
             {result ? (
-              <p
-                key={`verdict-${dropKey}`}
-                className="animate-caption-rise text-sm leading-snug font-medium text-[#F5EFE6]/92 italic sm:text-[15px]"
-              >
-                “{result.verdict}”
-              </p>
+              <div key={`verdict-${dropKey}`} className="animate-caption-rise flex flex-col items-center gap-1">
+                <p className="text-sm leading-snug font-medium text-[#F5EFE6]/92 italic sm:text-[15px]">
+                  “{result.verdict}”
+                </p>
+                {result.repoMeta && (
+                  <p
+                    title={result.repoMeta.files.join(', ')}
+                    className="font-mono text-[10.5px] tracking-wide text-[#D4A359]/75"
+                  >
+                    {result.repoMeta.repo} · via {result.repoMeta.via}
+                  </p>
+                )}
+              </div>
             ) : (
               <p className="text-xs text-[#F5EFE6]/42 sm:text-sm">
                 Hit Decorate My Sweater to see what Santa stitches on.
